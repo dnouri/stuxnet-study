@@ -42,7 +42,7 @@ const size_t stux_export_count =
  */
 const stux_resource_desc stux_resources[] = {
     { 201u, "mrxcls.sys",                 "Boot-start load-point driver",          26616u },
-    { 202u, "xyz.dll (project loader)",   "DLL dropped into Step 7 projects",       14848u },
+    { 202u, "filename withheld; xyz.dll is only the dossier alias", "DLL dropped into Step 7 projects", 14848u },
     { 203u, "GracS/cc_tlg7.sav (CAB)",    "WinCC project bootstrap DLL",             5237u },
     { 205u, "MRxCls registry Data value", "Encoded load-point configuration",         433u },
     { 208u, "s7otbxdx.dll",               "Malicious Step 7 / PLC proxy",           298000u },

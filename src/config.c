@@ -13,19 +13,20 @@
 
 /* Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
  * civil-calendar algorithm). */
-static int64_t days_from_civil(int year, unsigned month, unsigned day)
+static int64_t days_from_civil(int64_t year, unsigned month, unsigned day)
 {
-    int y = year;
+    int64_t y = year;
     unsigned m = month;
     unsigned d = day;
     int mm;
 
     y -= (m <= 2u);
     const int64_t era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = (unsigned)(y - (int)(era * 400));
+    const unsigned yoe = (unsigned)(y - era * 400);
     mm = (int)m - (m > 2u ? 3 : -9);
     const unsigned doy = (unsigned)((153 * mm + 2) / 5) + d - 1u;
-    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const uint64_t doe =
+        (uint64_t)yoe * 365u + yoe / 4u - yoe / 100u + doy;
 
     return era * 146097 + (int64_t)doe - 719468;
 }
@@ -47,20 +48,26 @@ static unsigned days_in_month(unsigned year, unsigned month)
 uint64_t stux_filetime_from_ymd(unsigned year, unsigned month, unsigned day,
                                 unsigned hour, unsigned minute, unsigned second)
 {
-    if (year < 1601u || month < 1u || month > 12u || day < 1u ||
+    const unsigned max_year =
+        1601u + (unsigned)((UINT64_MAX / STUX_FILETIME_TICKS_PER_DAY) / 365u);
+
+    if (year < 1601u || year > max_year ||
+        month < 1u || month > 12u || day < 1u ||
         day > days_in_month(year, month) ||
         hour > 23u || minute > 59u || second > 59u) {
         return 0;
     }
 
-    const int64_t days = days_from_civil((int)year, month, day);
+    const int64_t days = days_from_civil((int64_t)year, month, day);
     const int64_t seconds = days * INT64_C(86400) +
                             (int64_t)hour * 3600 + (int64_t)minute * 60 +
                             (int64_t)second;
     /* The FILETIME epoch is 1601-01-01; Unix's is 1970-01-01. */
     const int64_t filetime_seconds = seconds + INT64_C(11644473600);
 
-    if (filetime_seconds < 0) {
+    if (filetime_seconds < 0 ||
+        (uint64_t)filetime_seconds >
+            UINT64_MAX / STUX_FILETIME_TICKS_PER_SEC) {
         return 0;
     }
     return (uint64_t)filetime_seconds * STUX_FILETIME_TICKS_PER_SEC;
@@ -81,7 +88,7 @@ void stux_config_defaults(stux_config *cfg)
     cfg->field_14            = 0;
     cfg->usb_flag_6c         = 0;
     cfg->usb_flag_70         = 0;
-    cfg->usb_infect_before   = deadline;
+    cfg->usb_infect_before   = 0;
     cfg->usb_min_files       = STUX_USB_MIN_FILES;
     cfg->usb_min_free_bytes  = STUX_USB_MIN_FREE_BYTES;
     cfg->usb_setup_deadline  = deadline;
@@ -158,6 +165,10 @@ static void get_fixed_string(char *dst, size_t dst_length,
         return;
     }
     available = block_length - offset;
+    if (available < dst_length &&
+        memchr(block + offset, '\0', available) == NULL) {
+        return;
+    }
     if (available > dst_length - 1u) {
         available = dst_length - 1u;
     }

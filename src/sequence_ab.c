@@ -1,10 +1,10 @@
 /*
  * sequence_ab.c -- target fingerprinting and the long-running S7-315 attack.
  *
- * Every constant and timing used here comes from the dossier's "Modifying
- * PLCs" and "Behavior of a PLC infected by sequence A/B" sections.  The
- * machine is intentionally small: it advances one simulated minute at a
- * time and reports the Profibus bursts it would send.
+ * Reported constants and timings come from the dossier's "Modifying PLCs"
+ * and "Behavior of a PLC infected by sequence A/B" sections. The fidelity
+ * ledger separates them from reconstructed choices. The machine advances one
+ * simulated minute at a time and reports descriptive burst metadata.
  *
  * Reconstructed details are called out in comments:
  *   - the SDB record walk (the dossier prints only the search values),
@@ -95,7 +95,7 @@ void stux_plc_fingerprint_sdb(const stux_bytes_view *sdbs, size_t count,
 }
 
 bool stux_dp_parse_record(const uint8_t *record, size_t length,
-                          stux_dp_record *out)
+                          bool decihertz, stux_dp_record *out)
 {
     if (record == NULL || out == NULL ||
         length < STUX_DP_RECORD_MIN_BYTES) {
@@ -109,18 +109,25 @@ bool stux_dp_parse_record(const uint8_t *record, size_t length,
     out->status_word = get_le16(record + STUX_DP_OFF_STATUS);
     out->actual = signed16(get_le16(record + STUX_DP_OFF_ACTUAL));
     out->pd1_raw = get_le16(record + STUX_DP_OFF_PD1);
-
-    /* Above 1210 the value is read as decihertz (10000 -> 1000.0 Hz). */
-    if (out->pd1_raw > (uint16_t)STUX_AB_FREQ_MAX_NORMAL) {
-        out->pd1_hz = (double)out->pd1_raw / 10.0;
-    } else {
-        out->pd1_hz = (double)out->pd1_raw;
-    }
+    out->pd1_hz = decihertz ? (double)out->pd1_raw / 10.0
+                            : (double)out->pd1_raw;
     out->fieldbus_control =
         (out->status_word & STUX_DP_FIELDBUS_CONTROL_BIT) != 0u;
     out->reverse = out->actual < 0;
     out->in_normal_band = stux_ab_in_normal_band(out->pd1_hz);
     return true;
+}
+
+static bool frame_uses_decihertz(const uint8_t *frame, unsigned record_size)
+{
+    for (unsigned i = 0; i < STUX_DP_RECORDS_PER_FRAME; ++i) {
+        const uint8_t *record = frame + (size_t)i * record_size;
+        if (get_le16(record + STUX_DP_OFF_PD1) >
+            (uint16_t)STUX_AB_FREQ_MAX_NORMAL) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool stux_dp_parse_frame(const uint8_t *frame, size_t length,
@@ -137,10 +144,11 @@ bool stux_dp_parse_frame(const uint8_t *frame, size_t length,
 
     memset(out, 0, sizeof(*out));
     out->record_size = record_size;
+    out->decihertz = frame_uses_decihertz(frame, record_size);
     for (unsigned i = 0; i < STUX_DP_RECORDS_PER_FRAME; ++i) {
         stux_dp_record *rec = &out->records[i];
         (void)stux_dp_parse_record(frame + (size_t)i * record_size,
-                                   record_size, rec);
+                                   record_size, out->decihertz, rec);
         ++out->records_seen;
         if (rec->fieldbus_control) {
             ++out->fieldbus_on_count;
@@ -201,13 +209,11 @@ unsigned stux_ab_frame_count(stux_profile profile, unsigned sequence,
 
 unsigned stux_ab_target_hz(stux_profile profile, unsigned sequence, bool tail)
 {
-    if (profile != STUX_PROFILE_A && profile != STUX_PROFILE_B) {
-        return 0;
+    if (profile != STUX_PROFILE_A) {
+        return 0; /* The explicit frequency narrative is only for sequence A. */
     }
     if (sequence == 1u) {
-        /* The dossier gives this value for sequence A's 1a burst; B is
-         * described as functionally equivalent.  1b's exact end state is not
-         * stated, so 0 means "not stated". */
+        /* A's 1b end state is not stated, so 0 means "not stated". */
         return tail ? 0u : STUX_AB_FREQ_ATTACK_HIGH;
     }
     if (sequence == 2u) {
@@ -216,13 +222,16 @@ unsigned stux_ab_target_hz(stux_profile profile, unsigned sequence, bool tail)
     return 0;
 }
 
-static void emit_burst(stux_ab_machine *m, unsigned sequence, bool tail)
+static bool publish_burst(stux_ab_burst *out, stux_profile profile,
+                          unsigned sequence, bool tail)
 {
-    m->delivered.sequence = sequence;
-    m->delivered.tail = tail;
-    m->delivered.frames = stux_ab_frame_count(m->profile, sequence, tail);
-    m->delivered.target_hz = stux_ab_target_hz(m->profile, sequence, tail);
-    m->delivered_valid = true;
+    if (out != NULL) {
+        out->sequence = sequence;
+        out->tail = tail;
+        out->frames = stux_ab_frame_count(profile, sequence, tail);
+        out->target_hz = stux_ab_target_hz(profile, sequence, tail);
+    }
+    return true;
 }
 
 static void enter_state(stux_ab_machine *m, stux_ab_state state)
@@ -257,13 +266,16 @@ void stux_ab_init(stux_ab_machine *machine, stux_profile profile)
     machine->original_ob_suspended = false;
 }
 
-void stux_ab_minute(stux_ab_machine *machine,
-                    unsigned valid_events_this_minute)
+bool stux_ab_minute(stux_ab_machine *machine,
+                    unsigned valid_events_this_minute, stux_ab_burst *out)
 {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
     if (machine == NULL ||
         (machine->profile != STUX_PROFILE_A &&
          machine->profile != STUX_PROFILE_B)) {
-        return;
+        return false;
     }
     ++machine->total_minutes;
 
@@ -292,7 +304,8 @@ void stux_ab_minute(stux_ab_machine *machine,
         ++machine->state_minutes;
         if (machine->state_minutes >= STUX_AB_STATE2_MINUTES) {
             enter_state(machine, STUX_AB_STATE_3);
-            emit_burst(machine, machine->sequence, false);
+            return publish_burst(out, machine->profile,
+                                 machine->sequence, false);
         }
         break;
 
@@ -302,13 +315,14 @@ void stux_ab_minute(stux_ab_machine *machine,
                              : STUX_AB_STATE3_SEQ2_MINUTES;
         ++machine->state_minutes;
         if (machine->state_minutes >= limit) {
-            emit_burst(machine, machine->sequence, true);
+            const unsigned sequence = machine->sequence;
             /* State 4 sends the short tail burst.  The dossier reports no
              * dwell time for it, so this model resolves 4 -> 5 immediately,
              * and state 5 resets and returns to state 1 (or 0 on error). */
             enter_state(machine, STUX_AB_STATE_4);
             enter_state(machine, STUX_AB_STATE_5);
             finish_cycle(machine);
+            return publish_burst(out, machine->profile, sequence, true);
         }
         break;
     }
@@ -322,20 +336,14 @@ void stux_ab_minute(stux_ab_machine *machine,
     default:
         break;
     }
+    return false;
 }
 
-bool stux_ab_take_burst(stux_ab_machine *machine, stux_ab_burst *out)
+bool stux_ab_sync_now(stux_ab_machine *machine, stux_ab_burst *out)
 {
-    if (machine == NULL || out == NULL || !machine->delivered_valid) {
-        return false;
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
     }
-    *out = machine->delivered;
-    machine->delivered_valid = false;
-    return true;
-}
-
-bool stux_ab_sync_now(stux_ab_machine *machine)
-{
     if (machine == NULL ||
         (machine->profile != STUX_PROFILE_A &&
          machine->profile != STUX_PROFILE_B)) {
@@ -348,8 +356,7 @@ bool stux_ab_sync_now(stux_ab_machine *machine)
     /* Another S7-315 on the bus reached sabotage; DB890 short-circuits
      * states 0 and 1 and starts the burst immediately. */
     enter_state(machine, STUX_AB_STATE_3);
-    emit_burst(machine, machine->sequence, false);
-    return true;
+    return publish_burst(out, machine->profile, machine->sequence, false);
 }
 
 void stux_ab_latch_error(stux_ab_machine *machine)

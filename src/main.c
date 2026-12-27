@@ -100,18 +100,18 @@ static int cmd_usb(void)
     volume.file_count = 12u;
     volume.recently_infected = false;
     printf("\nEligibility example (2010-09-01, 7 days after infection): %s\n",
-           stux_usb_should_infect(now, start, &cfg, &volume)
+           stux_usb_should_infect(now, &cfg, &volume)
                ? "copy to drive"
                : "skip");
     volume.recently_infected = true;
     printf("Same drive marked 'just infected':                          %s\n",
-           stux_usb_should_infect(now, start, &cfg, &volume)
+           stux_usb_should_infect(now, &cfg, &volume)
                ? "copy to drive"
                : "skip");
     volume.recently_infected = false;
     volume.free_bytes = 4u * 1024u * 1024u;
     printf("Same drive with only 4 MiB free:                           %s\n",
-           stux_usb_should_infect(now, start, &cfg, &volume)
+           stux_usb_should_infect(now, &cfg, &volume)
                ? "copy to drive"
                : "skip");
     puts("The hard stop is 24 June 2012, with a 21-day infection-age limit.");
@@ -177,7 +177,8 @@ static int cmd_sequence_ab(const char *profile_arg, const char *days_arg)
         stux_ab_burst burst;
         char stamp[64];
 
-        stux_ab_minute(&machine, STUX_AB_EVENT_CAP_PER_MINUTE);
+        const bool emitted =
+            stux_ab_minute(&machine, STUX_AB_EVENT_CAP_PER_MINUTE, &burst);
         stamp_minutes(machine.total_minutes, stamp, sizeof(stamp));
 
         if (machine.state != before) {
@@ -195,14 +196,14 @@ static int cmd_sequence_ab(const char *profile_arg, const char *days_arg)
                        stux_ab_state_name(machine.state));
             }
         }
-        if (stux_ab_take_burst(&machine, &burst)) {
+        if (emitted) {
             printf("  [%s] send burst %u%c: %u frames",
                    stamp, burst.sequence, burst.tail ? 'b' : 'a',
                    burst.frames);
             if (burst.target_hz != 0u) {
                 printf("; target %u Hz", burst.target_hz);
             } else {
-                printf("; target end-state not stated in the dossier");
+                printf("; target not stated for this profile and burst");
             }
             putchar('\n');
         }
@@ -262,7 +263,7 @@ static int cmd_sequence_c(void)
             printf("%u ", i);
         }
     }
-    puts("(matches dossier: 20, 21, 14, 15, 16, 17)");
+    puts("(selected set, sorted; dossier cyclic order: 20, 21, 14, 15, 16, 17)");
 
     for (unsigned i = 0; i < STUX_SEQ_C_GROUPS; ++i) {
         activity.active_seconds[i] = 10u * STUX_SECONDS_PER_DAY;
@@ -284,15 +285,15 @@ static int cmd_sequence_c(void)
            install.sdb4_timestamp_updated ? "yes" : "no",
            install.ob80_present_or_created ? "yes" : "no");
     printf("  Reason: %s\n", install.reason);
-    puts("Reported blocks include FC6055-FC6084, DB8062-DB8063, and the");
-    puts("on-the-fly DB8061/DB8064-DB8070; published block counts vary.");
+    puts("Reported blocks include FC6055-FC6084 and DB8062-DB8063 (32 static).");
+    puts("DB8061 and DB8064-DB8070 bring the intended total to 40.");
     return 0;
 }
 
 static int cmd_c2(void)
 {
     stux_config cfg;
-    stux_host_report host;
+    stux_host_report host = { 0 };
     char query[STUX_C2_STUDY_QUERY_MAX];
     uint8_t response[64];
     uint8_t plain[64];
@@ -301,13 +302,14 @@ static int cmd_c2(void)
     size_t n;
 
     stux_config_defaults(&cfg);
+    memcpy(cfg.c2_host_1, "c2-a.invalid", sizeof("c2-a.invalid"));
+    memcpy(cfg.c2_host_2, "c2-b.invalid", sizeof("c2-b.invalid"));
     cfg.sequence_id = 0x12345678u;
     cfg.field_14 = 1u;
     cfg.report_source = 0x11223344u;
     memcpy(cfg.s7p_path, "c:\\a\\1.zip:\\proj.s7p",
            sizeof("c:\\a\\1.zip:\\proj.s7p"));
 
-    memset(&host, 0, sizeof(host));
     host.os_major = 5u;
     host.os_minor = 1u;
     host.os_sp_major = 3u;
@@ -315,8 +317,9 @@ static int cmd_c2(void)
     host.siemens_present = true;
     host.computer_name = "SLIDE-7";
     host.domain_name = "PLANT";
-    host.ipv4[0] = 0xC0A80A14u; /* 192.168.10.20 as a 32-bit value */
+    host.ipv4[0] = stux_ipv4_from_octets(192u, 168u, 10u, 20u);
 
+    puts("Demonstration hosts are reserved .invalid names; no request is sent.");
     n = stux_c2_build_query(&cfg, 0u, &host, query, sizeof(query));
     if (n == 0u) {
         fputs("c2: sample query did not fit\n", stderr);

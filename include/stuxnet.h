@@ -68,7 +68,7 @@ extern "C" {
 #define STUX_DP_OFF_STATUS           8u
 #define STUX_DP_OFF_ACTUAL           10u
 #define STUX_DP_OFF_PD1              12u
-#define STUX_DP_FIELDBUS_CONTROL_BIT 0x0400u /* tenth bit of StatusWord */
+#define STUX_DP_FIELDBUS_CONTROL_BIT 0x0400u /* reconstructed bit-10 mask */
 
 /* Sequence C constants (dossier pp. 45-47). */
 #define STUX_SEQ_C_GROUPS            6u
@@ -131,7 +131,7 @@ typedef struct stux_config {
     uint8_t  field_14;                 /* +0x14; used in report part 1 */
     uint32_t usb_flag_6c;              /* +0x6c */
     uint32_t usb_flag_70;              /* +0x70 */
-    uint64_t usb_infect_before;        /* +0x78, FILETIME */
+    uint64_t usb_infect_before;        /* +0x78, FILETIME; unset by default */
     uint32_t usb_min_files;            /* +0x80, default 3 */
     uint32_t usb_min_free_bytes;       /* +0x84, default 5 MiB */
     uint64_t usb_setup_deadline;       /* +0x8c, default 2012-06-24 */
@@ -147,10 +147,13 @@ typedef struct stux_config {
     char     s7p_path[STUX_CFG_STR_LEN];      /* +0x418 */
 } stux_config;
 
+/* Zero means an invalid or unrepresentable date, or the FILETIME epoch. */
 uint64_t stux_filetime_from_ymd(unsigned year, unsigned month, unsigned day,
                                 unsigned hour, unsigned minute, unsigned second);
 void     stux_config_defaults(stux_config *cfg);
 size_t   stux_config_write(const stux_config *cfg, uint8_t *block, size_t capacity);
+/* Missing fields keep defaults. Unterminated partial strings keep defaults.
+ * Full fixed fields are truncated to 127 bytes plus a terminator. */
 bool     stux_config_read(stux_config *cfg, const uint8_t *block, size_t length);
 
 /* ------------------------------------------------------------------------- */
@@ -158,18 +161,23 @@ bool     stux_config_read(stux_config *cfg, const uint8_t *block, size_t length)
 /* ------------------------------------------------------------------------- */
 
 #define STUX_C2_PACKET_HEADER_LEN    0x1Eu
+#define STUX_C2_FLAG_SIEMENS_PRESENT 0x08u /* reconstructed fourth-bit mask */
 #define STUX_C2_STUDY_PACKET_MAX     2048u
 #define STUX_C2_STUDY_QUERY_MAX      4608u
 
 extern const uint8_t stux_c2_request_key[31];
 extern const uint8_t stux_c2_response_key[31];
 
+/* The little-endian bytes of the result have the supplied octet order. */
+uint32_t stux_ipv4_from_octets(uint8_t first, uint8_t second,
+                               uint8_t third, uint8_t fourth);
+
 typedef struct stux_host_report {
     uint8_t  os_major;
     uint8_t  os_minor;
     uint8_t  os_sp_major;
     uint16_t suite_mask;
-    uint8_t  flags;             /* caller bits; bit 3 is OR-ed when Siemens found */
+    uint8_t  flags;             /* caller bits; 0x08 is OR-ed when Siemens found */
     bool     siemens_present;   /* Step 7 or WinCC registry value present */
     const char *computer_name;
     const char *domain_name;
@@ -199,12 +207,16 @@ size_t stux_c2_build_packet(const stux_config *cfg, const stux_host_report *host
 size_t stux_c2_hex_encode(const uint8_t *data, size_t length,
                           char *out, size_t capacity);
 
-/* Builds "http://host/url?data=<hex of packet>" without doing any I/O. */
+/* Builds "http://host/url?data=<hex of packet>" without doing any I/O.
+ * Fixed config strings must be terminated. When out has capacity, failure
+ * leaves it empty. */
 size_t stux_c2_build_query(const stux_config *cfg, unsigned server_index,
                            const stux_host_report *host,
                            char *out, size_t capacity);
 
-/* Decrypts a server response into plain (same length) and returns a view. */
+/* Decrypts a server response into caller scratch space and returns a view.
+ * Failure zeroes response. Short input leaves plain untouched. Other failures
+ * may leave decoded scratch bytes in plain. */
 bool   stux_c2_decode_response(const uint8_t *encoded, size_t encoded_length,
                                uint8_t *plain, size_t plain_capacity,
                                stux_c2_response *response);
@@ -267,8 +279,9 @@ typedef struct stux_volume {
     bool     recently_infected; /* caller's "just infected" condition */
 } stux_volume;
 
-bool stux_usb_should_infect(uint64_t now, uint64_t infection_start,
-                            const stux_config *cfg, const stux_volume *volume);
+/* Zero infection_start and usb_setup_deadline values disable their checks. */
+bool stux_usb_should_infect(uint64_t now, const stux_config *cfg,
+                            const stux_volume *volume);
 
 /* ------------------------------------------------------------------------- */
 /* PLC fingerprinting and sequence A/B                                        */
@@ -322,11 +335,14 @@ typedef struct stux_dp_frame {
     unsigned fieldbus_on_count;
     unsigned reverse_count;
     unsigned normal_frequency_count;
+    bool     decihertz;
     stux_dp_record records[STUX_DP_RECORDS_PER_FRAME];
 } stux_dp_frame;
 
+/* The caller supplies the unit decision for a standalone record. Frame
+ * parsing detects decihertz once and applies it to every record. */
 bool stux_dp_parse_record(const uint8_t *record, size_t length,
-                          stux_dp_record *out);
+                          bool decihertz, stux_dp_record *out);
 bool stux_dp_parse_frame(const uint8_t *frame, size_t length,
                          unsigned record_size, stux_dp_frame *out);
 bool stux_ab_in_normal_band(double hz);
@@ -344,7 +360,7 @@ typedef struct stux_ab_burst {
     unsigned sequence;   /* 1 or 2 */
     bool     tail;       /* false = part a (state 3), true = part b (state 4) */
     unsigned frames;
-    unsigned target_hz;  /* 0 = not stated for this part in the dossier */
+    unsigned target_hz;  /* 0 = not stated for this profile and part */
 } stux_ab_burst;
 
 typedef struct stux_ab_machine {
@@ -357,16 +373,18 @@ typedef struct stux_ab_machine {
     unsigned cycles_completed;
     bool error_latched;
     bool original_ob_suspended; /* true in states 3 and 4 */
-    stux_ab_burst delivered;    /* most recent burst, consumed by CLI/tests */
-    bool delivered_valid;
 } stux_ab_machine;
 
 /* A and B are the active profiles.  NONE keeps the machine idle. */
 void stux_ab_init(stux_ab_machine *machine, stux_profile profile);
-void stux_ab_minute(stux_ab_machine *machine, unsigned valid_events_this_minute);
-bool stux_ab_sync_now(stux_ab_machine *machine);
+/* True means this call emitted a burst. A NULL out discards it. Otherwise
+ * out is zeroed when no burst is emitted. */
+bool stux_ab_minute(stux_ab_machine *machine,
+                    unsigned valid_events_this_minute, stux_ab_burst *out);
+/* Synchronisation only starts from states 0 or 1. False leaves the machine
+ * unchanged and zeroes a non-NULL out. */
+bool stux_ab_sync_now(stux_ab_machine *machine, stux_ab_burst *out);
 void stux_ab_latch_error(stux_ab_machine *machine);
-bool stux_ab_take_burst(stux_ab_machine *machine, stux_ab_burst *out);
 unsigned stux_ab_frame_count(stux_profile profile, unsigned sequence, bool tail);
 unsigned stux_ab_target_hz(stux_profile profile, unsigned sequence, bool tail);
 const char *stux_profile_name(stux_profile profile);
@@ -456,14 +474,16 @@ typedef enum stux_write_result {
     STUX_WRITE_OK_REDIRECTED_TO_FC1869,
     STUX_WRITE_ERROR_DP_RECV_ALREADY_WRITTEN,
     STUX_WRITE_NOT_FOUND,
-    STUX_WRITE_FULL
+    STUX_WRITE_FULL,
+    STUX_WRITE_HIDDEN_INTERCEPTED /* exact external status is unknown */
 } stux_write_result;
 
 void stux_plc_init(stux_plc *plc);
 bool stux_plc_infect_ab(stux_plc *plc, stux_profile profile);
 
+/* backing_block identifies the stored record, not a cleaned byte copy. */
 stux_read_result  stux_s7blk_read(const stux_plc *plc, const char *name,
-                                  const stux_plc_block **view);
+                                  const stux_plc_block **backing_block);
 stux_write_result stux_s7blk_write(stux_plc *plc, const char *name);
 size_t            stux_s7blk_enumerate(const stux_plc *plc,
                                        const char *names[], size_t capacity);

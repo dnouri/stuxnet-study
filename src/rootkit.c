@@ -4,8 +4,9 @@
  *
  * Dossier p. 24:
  *   - a file with a .LNK extension and size 4,171 bytes;
- *   - a file named ~WTR[four decimal digits].TMP, between 4 KiB and 8 MiB,
- *     whose digits sum to a multiple of 10.
+ *   - a file named ~WTR[four decimal digits].TMP, between the source's 4Kb
+ *     and 8Mb, whose digits sum to a multiple of 10. The model interprets
+ *     those units as 4 KiB and 8 MiB.
  *
  * Both hiding mechanisms use the same rules; only their placement differs
  * (kernel IRP filter versus user-mode API hooks).

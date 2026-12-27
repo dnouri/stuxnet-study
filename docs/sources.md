@@ -1,4 +1,4 @@
-# Sources and Page Map
+# Sources and page map
 
 The project cites the public reverse-engineering record, not leaked source.
 The source PDFs are not redistributed here (Symantec's document carries its
@@ -49,9 +49,16 @@ diagrams:
   DB8064–DB8070.
 
 The same note says sequence A/B has "20 blocks" under one counting convention
-while the dossier says "17 blocks" (p. 40). Counting `DP_RECV`, OB1 and OB35
-in or out explains the difference; the model follows the named ranges and
-does not assert a single total.
+while the dossier says "17 blocks" plus `DP_RECV`, OB1, and OB35 on p. 40.
+The named ranges contain 18 sequence entries after excluding the saved
+`FC1869` copy. Counting the other three blocks therefore leaves an off-by-one
+difference. The model follows the named ranges and does not claim to resolve
+that discrepancy.
+
+For sequence C, the ranges give 30 FCs and two static DBs, matching the 32
+static blocks on dossier p. 45. Adding the intended DB8061 and seven dynamic
+DBs gives the total of 40 on p. 46. The failed DB8061 creation means this is
+an intended composition, not a successful installation.
 
 ## Further reading (not used as primary evidence)
 

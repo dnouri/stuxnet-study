@@ -19,8 +19,27 @@
  */
 #include "stuxnet.h"
 
-#include <stdio.h>
 #include <string.h>
+
+#define AB_FC(value)                                                         \
+    { .kind = STUX_BLK_FC, .number = (value##u), .name = "FC" #value,       \
+      .present = true, .stuxnet = true, .hidden = true }
+#define AB_DB(value)                                                         \
+    { .kind = STUX_BLK_DB, .number = (value##u), .name = "DB" #value,       \
+      .present = true, .stuxnet = true, .hidden = true }
+
+static const stux_plc_block ab_additions[] = {
+    AB_FC(1865), AB_FC(1866), AB_FC(1867), AB_FC(1868),
+    { .kind = STUX_BLK_FC, .number = 1869u, .name = "FC1869",
+      .present = true, .stuxnet = true, .hidden = true,
+      .clean_dp_recv_alias = true },
+    AB_FC(1870), AB_FC(1871), AB_FC(1872), AB_FC(1873), AB_FC(1874),
+    AB_FC(1876), AB_FC(1877), AB_FC(1878), AB_FC(1879), AB_FC(1880),
+    AB_DB(888), AB_DB(889), AB_DB(890), AB_DB(891)
+};
+
+#undef AB_FC
+#undef AB_DB
 
 static void copy_name(char dst[24], const char *src)
 {
@@ -99,33 +118,13 @@ void stux_plc_init(stux_plc *plc)
     }
 }
 
-static bool add_fc_range(stux_plc *plc, unsigned first, unsigned last)
-{
-    for (unsigned number = first; number <= last; ++number) {
-        char name[24];
-        stux_plc_block *block;
-
-        (void)snprintf(name, sizeof(name), "FC%u", number);
-        block = add_block(plc, STUX_BLK_FC, number, name);
-        if (block == NULL) {
-            return false;
-        }
-        block->stuxnet = true;
-        block->hidden = true;
-        if (number == 1869u) {
-            block->clean_dp_recv_alias = true;
-        }
-    }
-    return true;
-}
-
 bool stux_plc_infect_ab(stux_plc *plc, stux_profile profile)
 {
     stux_plc_block *dp_recv;
     stux_plc_block *ob1;
     stux_plc_block *ob35;
 
-    if (plc == NULL ||
+    if (plc == NULL || plc->count > STUX_PLC_MAX_BLOCKS ||
         (profile != STUX_PROFILE_A && profile != STUX_PROFILE_B)) {
         return false;
     }
@@ -139,36 +138,13 @@ bool stux_plc_infect_ab(stux_plc *plc, stux_profile profile)
         return false;
     }
 
-    /* FC1865-FC1874 and FC1876-FC1880; FC1869 is the saved DP_RECV.
-     * DB888-DB891 are the four sequence data blocks. */
-    if (!add_fc_range(plc, 1865u, 1874u)) {
+    if (sizeof(ab_additions) / sizeof(ab_additions[0]) >
+        STUX_PLC_MAX_BLOCKS - plc->count) {
         return false;
     }
-    for (unsigned number = 1876u; number <= 1880u; ++number) {
-        char name[24];
-        stux_plc_block *block;
 
-        (void)snprintf(name, sizeof(name), "FC%u", number);
-        block = add_block(plc, STUX_BLK_FC, number, name);
-        if (block == NULL) {
-            return false;
-        }
-        block->stuxnet = true;
-        block->hidden = true;
-    }
-    for (unsigned number = 888u; number <= 891u; ++number) {
-        char name[24];
-        stux_plc_block *block;
-
-        (void)snprintf(name, sizeof(name), "DB%u", number);
-        block = add_block(plc, STUX_BLK_DB, number, name);
-        if (block == NULL) {
-            return false;
-        }
-        block->stuxnet = true;
-        block->hidden = true;
-    }
-
+    memcpy(plc->blocks + plc->count, ab_additions, sizeof(ab_additions));
+    plc->count += sizeof(ab_additions) / sizeof(ab_additions[0]);
     dp_recv->stuxnet = true;
     dp_recv->hidden = false;
     ob1->infected_ob = true;
@@ -178,12 +154,12 @@ bool stux_plc_infect_ab(stux_plc *plc, stux_profile profile)
 }
 
 stux_read_result stux_s7blk_read(const stux_plc *plc, const char *name,
-                                 const stux_plc_block **view)
+                                 const stux_plc_block **backing_block)
 {
     const stux_plc_block *block;
 
-    if (view != NULL) {
-        *view = NULL;
+    if (backing_block != NULL) {
+        *backing_block = NULL;
     }
     block = find_block_const(plc, name);
     if (block == NULL) {
@@ -194,8 +170,8 @@ stux_read_result stux_s7blk_read(const stux_plc *plc, const char *name,
         for (size_t i = 0; i < plc->count; ++i) {
             if (plc->blocks[i].present &&
                 plc->blocks[i].clean_dp_recv_alias) {
-                if (view != NULL) {
-                    *view = &plc->blocks[i];
+                if (backing_block != NULL) {
+                    *backing_block = &plc->blocks[i];
                 }
                 return STUX_READ_OK_ORIGINAL_DP_RECV;
             }
@@ -204,8 +180,8 @@ stux_read_result stux_s7blk_read(const stux_plc *plc, const char *name,
     if (block->stuxnet && block->hidden) {
         return STUX_READ_ERROR_HIDDEN;
     }
-    if (view != NULL) {
-        *view = block;
+    if (backing_block != NULL) {
+        *backing_block = block;
     }
     if (plc->rootkit_active && block->infected_ob) {
         return STUX_READ_OK_CLEANED_ON_THE_FLY;
@@ -225,6 +201,9 @@ stux_write_result stux_s7blk_write(stux_plc *plc, const char *name)
         return STUX_WRITE_OK;
     }
 
+    if (block->stuxnet && block->hidden) {
+        return STUX_WRITE_HIDDEN_INTERCEPTED;
+    }
     if (block->kind == STUX_BLK_OB && block->infected_ob) {
         /* The hook prepends the current Stuxnet stub to the new block. */
         block->infected_ob = true;

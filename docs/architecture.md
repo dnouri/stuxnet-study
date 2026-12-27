@@ -1,11 +1,11 @@
-# Architecture: A Worm With Two Halves
+# Architecture of a worm with two halves
 
 Stuxnet is easiest to understand as two systems joined by one programming
-cable. On one side is an ordinary — if unusually stubborn — Windows worm. On
-the other is a short, patient program that lives inside a Siemens PLC and
-speaks Profibus. The Windows half exists to reach the right PC, learn how the
-PLC is wired, replace the DLL that carries every PLC conversation, and then
-stay out of sight while the PLC half goes to work.
+cable. On one side is an unusually persistent Windows worm. On the other is
+a short, patient program that lives inside a Siemens PLC and speaks Profibus.
+The Windows half exists to reach the right PC, learn how the PLC is wired,
+replace the DLL that carries every PLC conversation, and then stay out of
+sight while the PLC half goes to work.
 
 The page references below are to Symantec's **W32.Stuxnet Dossier v1.4**
 (February 2011). The full citation is in `sources.md`.
@@ -76,9 +76,9 @@ Installation leaves several artifacts on disk (pp. 20, 24, 50–52):
 | `%System%\drivers\mrxcls.sys` | Signed boot-start service `MRxCls`; injects copies of the main DLL into `services.exe`, `S7tgtopx.exe`, `CCProjectMgr.exe`, and (with `oem7m.PNF`) `explorer.exe` |
 | `%System%\drivers\mrxnet.sys` | Signed filesystem filter driver `MRxNet`; hides the USB files by filtering directory-query results |
 | `%Windir%\inf\oem7A.PNF` | Copy of the main Stuxnet DLL injected into the load-point processes |
-| `%Windir%\inf\oem7m.PNF` | Image for `explorer.exe`; the dossier says it is not seen being dropped |
+| `%Windir%\inf\oem7m.PNF` | Unknown image for `explorer.exe`; the dossier says it is not seen being dropped |
 | `%Windir%\inf\mdmcpq3.PNF` | Stuxnet configuration file |
-| `%Windir%\inf\oem6c.pnf` | Fixed-size, encrypted activity log (323,848 bytes) |
+| `%Windir%\inf\oem6c.pnf` | Activity log that appears to have a fixed size of 323,848 bytes (p. 58) |
 
 In the studied 2010 samples, both drivers used a compromised Realtek digital
 certificate; a variant of the load-point driver signed with a compromised
@@ -87,29 +87,32 @@ Step 7 DLL alive as `s7otbxsx.dll` before putting its own fake `s7otbxdx.dll`
 in the original's place (pp. 36–38). That single rename is the hinge between
 the Windows half and the PLC half.
 
-A second persistence route is peer-to-peer RPC (pp. 25–26). Every infected
-host listens; a caller asks for the remote version number (method 0), and
+Peer-to-peer RPC updates already infected hosts (pp. 25–26). Every infected
+host listens. A caller asks for the remote version number (method 0), and
 either pulls a newer build (method 4) or pushes its own (method 1). This lets
-a version introduced anywhere on a LAN percolate through an estate that may
-have no route to the Internet.
+a version introduced anywhere on a LAN spread through an estate that may have
+no route to the Internet.
 
 ### The phone home that is almost simple
 
-Export 28 builds a small system report: OS version, service pack, computer
-and domain names, up to three interface addresses, flags saying whether Step
-7 or WinCC is present, and a copy of the recorded `.s7p` path (pp. 21–22).
-Export 29 wraps it in a fixed `0x1e`-byte header, XORs the payload with
-`0xFF`, applies a repeating 31-byte XOR key, hex-encodes it, and requests
-`http://<c2>/index.php?data=...`. Two servers are named in the dossier:
-`www.mypremierfutbol.com` and `www.todaysfutbol.com`, with
-`windowsupdate.com` and `msn.com` in the configuration table used as
-connectivity probes. The dossier's prose writes those probes with a `www.`
-prefix (p. 21), while Appendix A prints them without one (p. 56).
+Export 28 builds a small system report with the OS version, service pack,
+computer and domain names, up to three interface addresses, Siemens flags,
+and a copy of the recorded `.s7p` path. The gathered payload is then XOR-ed
+with `0xFF` (p. 21). Export 29 wraps the payload in a fixed `0x1e`-byte header, applies a
+repeating 31-byte XOR key to the payload, hex-encodes the result, and builds
+an HTTP `data` parameter (p. 22). Whether the hex string includes the fixed
+header is unclear in the prose. The model's choice is documented in
+[`fidelity.md`](fidelity.md).
 
-The response is binary HTTP content: a 32-bit module size, a command byte
-(0 or 1), and an executable module, all XOR-ed with a second 31-byte key.
-That gave the operators a general-purpose backdoor before the domains were
-sinkholed.
+The dossier names `www[.]mypremierfutbol[.]com` and
+`www[.]todaysfutbol[.]com` as command servers. It names
+`www.windowsupdate.com` and `www.msn.com` as connectivity probes on p. 22,
+while Appendix A prints the probe names without `www.` on p. 56.
+
+The response is binary HTTP content with a 32-bit module size, a command byte
+of 0 or 1, and an executable module, all XOR-ed with a second 31-byte key.
+The dossier lists current-process and separate-process execution but does not
+map either number to either context. Execution is outside the model.
 
 ### One optional curiosity: how it hid inside Step 7 projects
 
@@ -159,9 +162,11 @@ The proxy does not need a fresh download to insert its payload (pp. 38–40):
   watchdog). The stub calls the sequence and uses the marker
   `DW#16#DEADF007` to decide whether to skip the original code.
 
-The exact block counts vary between Symantec publications because they count
-the saved `DP_RECV`, the infected OBs and the sequence blocks differently;
-the named ranges above are the concrete identifiers.
+The dossier describes 17 sequence blocks plus the replaced `DP_RECV`, `OB1`,
+and `OB35` on p. 40. The named ranges contain 18 sequence entries when the
+saved `FC1869` copy is excluded. Counting conventions alone do not resolve
+that off-by-one difference. The model follows the named identifiers and keeps
+the discrepancy visible.
 
 ### The A/B state machine
 
@@ -170,28 +175,24 @@ timer that fires after "two weeks": it counts evidence that the drives are
 running in the expected 807–1210 Hz band (pp. 41–44).
 
 ```
-state 0  wait 5 hours                                   ─┐ error path
-   │                                                     │
-   ▼                                                     │
-state 1  count qualifying records, max 60 per minute     │
-   │     initial counter 1,187,136 → 2,299,104          │
-   ▼                                                     │
-state 2  wait 2 hours                                    │
-   │                                                     │
-   ▼                                                     │
-state 3  send burst a (suspend original OB1/OB35)        │
+state 1  initial state; count qualifying records, max 60 per minute
+   │     initial counter 1,187,136, threshold 2,299,104
+   ▼
+state 2  wait 2 hours
+   ▼
+state 3  send burst a and suspend original OB1/OB35
    │     wait 15 min for sequence 1, 50 min for sequence 2
-   ▼                                                     │
-state 4  send short burst b                              │
-   │                                                     │
-   ▼                                                     │
-state 5  reset counter and DP_RECV monitor ──────────────┘
+   ▼
+state 4  send short burst b
+   ▼
+state 5  reset the counter and DP_RECV monitor
    │
-   └──► state 1 (or state 0 if an error was reported)
+   ├──► state 1 on the normal path
+   └──► state 0 after an error; wait 5 hours, then enter state 1
 ```
 
 The exact state-3 dwell is `15` minutes for sequence 1 and `50` minutes for
-sequence 2. The frame counts (p. 42) are:
+sequence 2. The frame counts (pp. 42–43) are:
 
 | Profile | Sequence 1a | 1b | Sequence 2a | 2b |
 | --- | ---: | ---: | ---: | ---: |
@@ -203,16 +204,28 @@ monitor studies the StatusWord (fieldbus-control bit), the sign of the actual
 value, and PD1 at record offset `0xC`, the output frequency. If PD1 exceeds
 1210, the code treats the numbers as decihertz. Sequence A's reported effect
 is to set the maximum frequency to 1410 Hz (1a), then to 2 Hz (2a), then to
-1064 Hz (2b); the nominal band says the drives should be between 807 and
-1210 Hz. The full parameter tables run for pages in Appendix C; many of the
-higher-numbered parameters are clearly device-specific and their descriptions
-are uncertain.
+1064 Hz (2b). The normal band is 807 to 1210 Hz. The dossier does not give an
+equivalent explicit target-frequency narrative for sequence B. The model
+returns `0`, meaning unknown, for every B target-frequency query. The full
+parameter tables run for pages in Appendix C, but their uncertain parameter
+descriptions are not a substitute for that narrative.
 
-The arithmetic is deliberate: at the 60-events-per-minute cap,
-`2,299,104 − 1,187,136 = 1,111,968` events take **18,533 minutes (12.87
-days)**. After a cycle the counter is reset to zero, so the next wait is
-`2,299,104 / 60 = 38,319 minutes (26.61 days)` — matching the dossier's
-"around 26.6 days". The cycle repeats, alternating sequence 1 and 2.
+At the 60-events-per-minute cap, the first counter difference is
+`2,299,104 - 1,187,136 = 1,111,968`. A whole-minute model crosses the
+threshold after `ceil(1,111,968 / 60) = 18,533 minutes`, or about 12.87 days.
+After a cycle the model resets the counter to zero. The next crossing takes
+`ceil(2,299,104 / 60) = 38,319 minutes`, or about 26.61 days. These precise
+values are derived from the printed integers. Direct division gives exactly
+12.87 days before whole-minute rounding. The dossier states 12.8 days, which
+is not conventional one-decimal rounding, and about 26.6 days for a later
+cycle. The cycle alternates sequence 1 and 2.
+
+The parser and the counter answer different questions. One parsed frame has
+31 records. The minute function accepts an independently aggregated count and
+caps it at 60. The dossier describes up to six communications modules and a
+possible pre-cap total of 186 events. The repository does not assume a sampling
+relationship between one frame and one minute. Its CLI supplies 60 directly as
+a teaching example, and its tests use mixed frames to exercise the parser.
 
 Two details make the attack more than a frequency step:
 
@@ -221,12 +234,14 @@ Two details make the attack more than a frequency step:
   sets a flag in the others so they skip states 0 and 1 and begin together
   (p. 41). In the model this is `stux_ab_sync_now()`.
 - **The watchdog and the operator's view.** Original OB1/OB35 execution is
-  suspended while the bursts are sent. The proxy also replays previously
-  recorded operating frequencies to WinCC through the variable-read hooks, so
-  the monitoring station does not necessarily see the abnormal values
-  (pp. 48–49). OB35's watchdog continues to matter: the dossier observes
-  that if OB35 normally drives a graceful shutdown, its suppression leaves
-  the operator with fewer ways out.
+  suspended while the bursts are sent. The dossier says an OB1 execution time
+  over 13 seconds is a typical error trigger (p. 43). The historical proxy
+  also replays
+  previously recorded operating frequencies to WinCC through variable-read
+  hooks, so the monitoring station does not necessarily see abnormal values
+  (pp. 48–49). That replay is not implemented in `plc_proxy.c`. OB35's
+  watchdog continues to matter because suppressing a graceful shutdown can
+  leave the operator with fewer ways out.
 
 ### The proxy's rules
 
@@ -237,16 +252,22 @@ dossier's 16. The behaviour that matters fits on one page:
 | Call | What the operator sees | What is really there |
 | --- | --- | --- |
 | `s7blk_read("DP_RECV")` | Original `DP_RECV` | Saved copy in `FC1869` |
-| `s7blk_read("FC1865"...)` | Error (block does not exist) | Stuxnet sequence block |
+| `s7blk_read("FC1865"...)` | Error, unspecified in the dossier | Stuxnet sequence block |
 | `s7blk_read("OB1")` | A cleaned OB1 | Infected OB1 with Stuxnet prefix |
 | `s7blk_findfirst/next` | Ordinary blocks only | Stuxnet's blocks are skipped |
 | `s7blk_write("OB1")` | The write succeeds | New content re-infected before hitting the PLC |
 | `s7blk_write("DP_RECV")` (first) | Write succeeds | Redirected to `FC1869`; later writes fail |
-| `s7blk_write` of a sequence C target | Write succeeds | Sequence C blocks may be added (installation fails later) |
+| `s7blk_write` of a hidden sequence block | `STUX_WRITE_HIDDEN_INTERCEPTED` | Intercepted without mutation; the exact external result is not stated |
+| `s7blk_write` of a sequence C target | Reported interception, not modelled | Sequence C blocks may be added; exact conditions are unknown |
+
+A read result describes the operator-visible outcome. The optional
+`backing_block` pointer still identifies the stored model record. For a
+cleaned OB read, that record remains marked as infected. The pointer does not
+identify a cleaned byte copy because the model stores no block bytes.
 
 The proxy also hooks block deletion, PLC information queries, variable
 reads/writes, and the `s7_event`/`s7ag_*` family. Some of their purposes were
-still "obscure" to the dossier's authors; the model includes the names and
+still "obscure" to the dossier's authors. The model includes the names and
 the rules that were clear, not a guessed ABI.
 
 ---
@@ -273,16 +294,23 @@ It is worth reading both for its shape and for its cautionary value:
   cascade is split into 15 clusters. The number of affected peripherals per
   cluster runs `2, 2, 2, 4, 6, 8, 10, 13, 14, 0, 14, 13, 10, 8, 4`, totaling
   **110 of 164**. Within a cluster the chosen peripherals are consecutive
-  cyclically from a pseudo-random starting point (the dossier's cluster-4
-  example selects 20, 21, 14, 15, 16, 17).
+  cyclically from a pseudo-random starting point. The cluster-4 example
+  selects 20, 21, 14, 15, 16, 17. If one peripheral fails, the next is
+  selected instead. The model covers cyclic selection but not substitution
+  after a failure.
 - **State 7 (reset).** Delete the seven dynamic DBs and reset data. If more
   than seven seconds elapse between two OB1 calls, or an error occurs, jump
   here.
 
 The dossier's descriptions of the data written in state 6 depend on
-`DB8061`, which does not exist; the exact intent is therefore unknown. It
-also gives two different block totals in different places (32 in one passage,
-40 in another). Both facts are evidence, not bugs to smooth away.
+`DB8061`, which does not exist. The exact intent is therefore unknown.
+
+The two block totals count different sets. The secondary block ranges contain
+30 FCs and two static DBs, giving 32 static blocks. Adding the intended
+`DB8061` and seven dynamic DBs gives 40. The failed `DB8061` creation means
+the total of 40 describes the intended composition, not a successful
+installation. The identifiers come from the secondary source listed in
+[`sources.md`](sources.md).
 
 ---
 

@@ -1,7 +1,8 @@
 # stuxnet-study -- portable study build
 #
 #   make          build the simulator (build/stuxnet-study)
-#   make check    build and run the invariant checks
+#   make check    compile both programs and run only the C tests
+#   make verify   run the C tests and offline documentation checks
 #   make clean    remove build products
 #
 # Nothing here needs Windows or any part of the original sample.
@@ -10,6 +11,7 @@ CC       ?= cc
 CFLAGS   ?= -O2 -g
 WARNINGS := -Wall -Wextra -Wpedantic -Wshadow
 CPPFLAGS := -Iinclude
+PYTHON   ?= python3
 BUILD    := build
 
 LIB_SOURCES := \
@@ -26,7 +28,7 @@ LIB_OBJECTS := $(patsubst src/%.c,$(BUILD)/%.o,$(LIB_SOURCES))
 MAIN_OBJECT := $(BUILD)/main.o
 TEST_OBJECT := $(BUILD)/test_study.o
 
-.PHONY: all check clean
+.PHONY: all check docs-check verify clean
 
 all: $(BUILD)/stuxnet-study
 
@@ -45,8 +47,13 @@ $(BUILD)/stuxnet-study: $(LIB_OBJECTS) $(MAIN_OBJECT)
 $(BUILD)/test_study: $(LIB_OBJECTS) $(TEST_OBJECT)
 	$(CC) $(CFLAGS) $^ -o $@
 
-check: $(BUILD)/test_study
+check: all $(BUILD)/test_study
 	./$(BUILD)/test_study
+
+docs-check:
+	$(PYTHON) tests/check_docs.py
+
+verify: check docs-check
 
 clean:
 	rm -rf $(BUILD)

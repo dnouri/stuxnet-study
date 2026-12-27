@@ -9,7 +9,7 @@
 
 const stux_usb_file_desc stux_usb_files[] = {
     { "~WTR4132.tmp",
-      "~500 KiB",
+      "~500Kb (dossier notation)",
       "Main Stuxnet DLL packed into the loader template (from resource 210)" },
     { "~WTR4141.tmp",
       "25,720 bytes",
@@ -31,8 +31,8 @@ const stux_usb_file_desc stux_usb_files[] = {
 const size_t stux_usb_file_count =
     sizeof(stux_usb_files) / sizeof(stux_usb_files[0]);
 
-bool stux_usb_should_infect(uint64_t now, uint64_t infection_start,
-                            const stux_config *cfg, const stux_volume *volume)
+bool stux_usb_should_infect(uint64_t now, const stux_config *cfg,
+                            const stux_volume *volume)
 {
     uint64_t age;
 
@@ -48,11 +48,11 @@ bool stux_usb_should_infect(uint64_t now, uint64_t infection_start,
     if (cfg->usb_setup_deadline != 0u && now >= cfg->usb_setup_deadline) {
         return false; /* before 24 June 2012 */
     }
-    if (infection_start != 0u) {
-        if (now < infection_start) {
+    if (cfg->infection_start != 0u) {
+        if (now < cfg->infection_start) {
             return false;
         }
-        age = now - infection_start;
+        age = now - cfg->infection_start;
         if (age >= (uint64_t)STUX_USB_MAX_INFECTION_AGE_DAYS *
                        STUX_FILETIME_TICKS_PER_DAY) {
             return false; /* infection must be less than 21 days old */
@@ -66,10 +66,9 @@ bool stux_usb_should_infect(uint64_t now, uint64_t infection_start,
     }
 
     /*
-     * Config flags +0x6c and +0x70, and the +0x78 timestamp, refine the
-     * timestamp test in the original.  Their exact combinations are not
-     * spelled out in the dossier, so the model leaves that refinement to
-     * the caller and implements the conditions printed in the prose.
+     * Appendix A partially describes the +0x6c/+0x70 branches and +0x78
+     * timestamp, but not their full interaction with the prose checks.
+     * This simplified predicate leaves that refinement uninterpreted.
      */
     return true;
 }
